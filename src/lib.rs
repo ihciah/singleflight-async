@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 
 type SharedMapping<K, T> = Arc<SyncMutex<HashMap<K, BroadcastOnce<T>>>>;
 
-/// SingleFlight represents a class of work and creates a space in which units of work
+/// `SingleFlight` represents a class of work and creates a space in which units of work
 /// can be executed with duplicate suppression.
 #[derive(Debug)]
 pub struct SingleFlight<K, T> {
@@ -20,7 +20,7 @@ pub struct SingleFlight<K, T> {
 impl<K, T> Default for SingleFlight<K, T> {
     fn default() -> Self {
         Self {
-            mapping: Default::default(),
+            mapping: Arc::default(),
         }
     }
 }
@@ -134,8 +134,9 @@ impl<K, T> SingleFlight<K, T>
 where
     K: Hash + Eq + Clone,
 {
-    /// Create a new BroadcastOnce to do work with.
+    /// Create a new `SingleFlight` to do work with.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -151,24 +152,20 @@ where
     {
         let owned_mapping = self.mapping.clone();
         let mut mapping = self.mapping.lock();
-        let val = mapping.get_mut(&key);
-        match val {
-            Some(call) => {
-                let (func, key, owned_mapping) = match call.try_waiter(func, key, owned_mapping) {
-                    Ok(waiter) => return waiter.wait(),
-                    Err(fm) => fm,
-                };
-                let (new_call, shared) = BroadcastOnce::new();
-                *call = new_call;
-                let waiter = BroadcastOnce::waiter(shared, func, key, owned_mapping);
-                waiter.wait()
-            }
-            None => {
-                let (call, shared) = BroadcastOnce::new();
-                mapping.insert(key.clone(), call);
-                let waiter = BroadcastOnce::waiter(shared, func, key, owned_mapping);
-                waiter.wait()
-            }
+        if let Some(call) = mapping.get_mut(&key) {
+            let (func, key, owned_mapping) = match call.try_waiter(func, key, owned_mapping) {
+                Ok(waiter) => return waiter.wait(),
+                Err(fm) => fm,
+            };
+            let (new_call, shared) = BroadcastOnce::new();
+            *call = new_call;
+            let waiter = BroadcastOnce::waiter(shared, func, key, owned_mapping);
+            waiter.wait()
+        } else {
+            let (call, shared) = BroadcastOnce::new();
+            mapping.insert(key.clone(), call);
+            let waiter = BroadcastOnce::waiter(shared, func, key, owned_mapping);
+            waiter.wait()
         }
     }
 }
@@ -235,7 +232,7 @@ mod tests {
             }));
         }
 
-        for fut in futures.into_iter() {
+        for fut in futures {
             assert_eq!(fut.await, "Result");
         }
         assert_eq!(
@@ -302,7 +299,7 @@ mod tests {
 
         // the executer cancelled and the other awaiter will create a new future and execute.
         let fut_cancel = group.work("key".to_string(), || async {
-            tokio::time::sleep(Duration::from_millis(2000)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
             "Result1".to_string()
         });
         let _ = tokio::time::timeout(Duration::from_millis(10), fut_cancel).await;
@@ -312,7 +309,7 @@ mod tests {
         // the first executer is slow but not dropped, so the result will be the first ones.
         let begin = tokio::time::Instant::now();
         let fut_1 = group.work("key".to_string(), || async {
-            tokio::time::sleep(Duration::from_millis(2000)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
             "Result1".to_string()
         });
         let fut_2 = group.work("key".to_string(), || async { panic!() });
