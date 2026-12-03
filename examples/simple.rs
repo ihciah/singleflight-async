@@ -14,7 +14,7 @@ async fn main() {
     }
 
     let begin = std::time::Instant::now();
-    for fut in futures.into_iter() {
+    for fut in futures {
         assert_eq!(fut.await, "my-result");
         println!("task finished");
     }
